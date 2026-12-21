@@ -5,7 +5,8 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const lat = parseFloat(searchParams.get("lat") ?? "");
   const lon = parseFloat(searchParams.get("lon") ?? "");
-  const token = searchParams.get("token") || process.env.NOAA_CDO_TOKEN || "";
+  const startYear = parseInt(searchParams.get("startYear") ?? "", 10);
+  const endYear = parseInt(searchParams.get("endYear") ?? "", 10);
 
   if (Number.isNaN(lat) || Number.isNaN(lon)) {
     return NextResponse.json(
@@ -13,15 +14,15 @@ export async function GET(req: NextRequest) {
       { status: 400 }
     );
   }
-  if (!token) {
+  if (Number.isNaN(startYear) || Number.isNaN(endYear) || startYear > endYear) {
     return NextResponse.json(
-      { error: "A NOAA CDO API token is required" },
+      { error: "Valid startYear and endYear query parameters are required" },
       { status: 400 }
     );
   }
 
   try {
-    const stations = await fetchNearbyStations(lat, lon, token);
+    const stations = await fetchNearbyStations(lat, lon, startYear, endYear);
     return NextResponse.json({ stations });
   } catch (err) {
     return NextResponse.json(

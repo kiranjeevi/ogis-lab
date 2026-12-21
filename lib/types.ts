@@ -8,10 +8,10 @@ export interface Station {
   name: string;
   latitude: number;
   longitude: number;
-  elevation: number;
   mindate: string;
   maxdate: string;
-  datacoverage: number;
+  datacoverage: number | null;
+  overlapYears: number;
   distanceMiles: number;
 }
 

@@ -1,128 +1,152 @@
 import { haversineMiles } from "./geo";
 import { Station, DailyPrecip, Atlas14Result } from "./types";
 
-const CDO_BASE = "https://www.ncei.noaa.gov/cdo-web/api/v2";
+const SEARCH_URL = "https://www.ncei.noaa.gov/access/services/search/v1/data";
+const DATA_URL = "https://www.ncei.noaa.gov/access/services/data/v1";
+const USER_AGENT = "rainfall-events-toolkit (LEED rainfall data tool)";
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+interface SearchDataType {
+  id?: string;
+  coverage?: number;
+  startDate?: string;
+  endDate?: string;
 }
 
-interface CdoStation {
-  id: string;
-  name: string;
-  latitude: number;
-  longitude: number;
-  elevation: number;
-  mindate: string;
-  maxdate: string;
-  datacoverage: number;
-}
-
-export async function fetchNearbyStations(
-  lat: number,
-  lon: number,
-  token: string,
-  radiusDeg = 0.75,
-  limit = 10
-): Promise<Station[]> {
-  const extent = `${lat - radiusDeg},${lon - radiusDeg},${lat + radiusDeg},${lon + radiusDeg}`;
-  const url = `${CDO_BASE}/stations?datasetid=GHCND&extent=${extent}&limit=1000`;
-
-  const res = await fetch(url, {
-    headers: { token },
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`NOAA stations request failed (${res.status}): ${text}`);
-  }
-
-  const data = (await res.json()) as { results?: CdoStation[] };
-  const results = data.results ?? [];
-
-  return results
-    .map((s) => ({
-      id: s.id,
-      name: s.name,
-      latitude: s.latitude,
-      longitude: s.longitude,
-      elevation: s.elevation,
-      mindate: s.mindate,
-      maxdate: s.maxdate,
-      datacoverage: s.datacoverage,
-      distanceMiles: haversineMiles(lat, lon, s.latitude, s.longitude),
-    }))
-    .sort((a, b) => a.distanceMiles - b.distanceMiles)
-    .slice(0, limit);
-}
-
-interface CdoDataPoint {
-  date: string;
-  datatype: string;
-  station: string;
-  value: number;
+interface SearchResult {
+  stations?: { id?: string; name?: string; dataTypes?: SearchDataType[] }[];
+  location?: { coordinates?: [number, number] };
 }
 
 /**
- * Fetches daily PRCP totals for a station over [startYear, endYear] (inclusive).
- * The CDO API is queried one calendar year at a time to stay within its
- * per-request record limits, with a short delay between calls to respect
- * the published rate limit (5 requests/second, 10,000/day).
+ * fetch with a per-attempt timeout and one retry on network errors,
+ * timeouts or 5xx responses; NOAA's services are intermittently slow.
+ */
+async function fetchNoaa(url: string, timeoutMs: number, init: RequestInit = {}): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      if (res.status < 500 || attempt === 1) return res;
+      lastError = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  const cause =
+    lastError instanceof Error
+      ? ((lastError.cause as { code?: string } | undefined)?.code ?? lastError.message)
+      : "network error";
+  throw new Error(`NOAA did not respond (${cause}). Please try again.`);
+}
+
+const MIN_OVERLAP_YEARS = 10;
+const YEAR_MS = 365.25 * 24 * 3600 * 1000;
+
+/**
+ * Finds GHCN-Daily stations with precipitation records near a point, using
+ * NCEI's token-free Access Search Service. Stations whose precipitation
+ * record overlaps the requested years by at least MIN_OVERLAP_YEARS are
+ * listed first, nearest first; the rest follow by overlap.
+ */
+export async function fetchNearbyStations(
+  lat: number,
+  lon: number,
+  startYear: number,
+  endYear: number,
+  radiusDeg = 0.5,
+  limit = 10
+): Promise<Station[]> {
+  const bbox = `${lat + radiusDeg},${lon - radiusDeg},${lat - radiusDeg},${lon + radiusDeg}`;
+  const params = new URLSearchParams({
+    dataset: "daily-summaries",
+    bbox,
+    dataTypes: "PRCP",
+    limit: "1000",
+  });
+
+  const res = await fetchNoaa(`${SEARCH_URL}?${params.toString()}`, 30_000, {
+    headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`NOAA station search failed (${res.status})`);
+  }
+
+  const data = (await res.json()) as { results?: SearchResult[] };
+  const periodStart = Date.parse(`${startYear}-01-01`);
+  const periodEnd = Date.parse(`${endYear}-12-31`);
+  const stations: (Station & { overlapYears: number })[] = [];
+
+  for (const r of data.results ?? []) {
+    const station = r.stations?.[0];
+    const prcp = station?.dataTypes?.find((d) => d.id === "PRCP");
+    const coords = r.location?.coordinates;
+    if (!station?.id || !prcp || !coords) continue;
+    const [sLon, sLat] = coords;
+    const mindate = (prcp.startDate ?? "").slice(0, 10);
+    const maxdate = (prcp.endDate ?? "").slice(0, 10);
+    const overlapMs =
+      Math.min(Date.parse(maxdate), periodEnd) - Math.max(Date.parse(mindate), periodStart);
+    const overlapYears = overlapMs > 0 ? overlapMs / YEAR_MS : 0;
+    stations.push({
+      id: station.id,
+      name: station.name ?? station.id,
+      latitude: sLat,
+      longitude: sLon,
+      mindate,
+      maxdate,
+      datacoverage: typeof prcp.coverage === "number" ? prcp.coverage / 100 : null,
+      distanceMiles: haversineMiles(lat, lon, sLat, sLon),
+      overlapYears,
+    });
+  }
+
+  return stations
+    .filter((s) => s.overlapYears > 0)
+    .sort((a, b) => {
+      const aGood = a.overlapYears >= MIN_OVERLAP_YEARS;
+      const bGood = b.overlapYears >= MIN_OVERLAP_YEARS;
+      if (aGood !== bGood) return aGood ? -1 : 1;
+      return aGood ? a.distanceMiles - b.distanceMiles : b.overlapYears - a.overlapYears;
+    })
+    .slice(0, limit)
+    .map((s) => ({ ...s, overlapYears: Math.round(s.overlapYears * 10) / 10 }));
+}
+
+/**
+ * Fetches daily PRCP totals (inches) for a station over [startYear, endYear]
+ * from NCEI's token-free Access Data Service in a single request.
  */
 export async function fetchDailyPrecip(
   stationId: string,
-  token: string,
   startYear: number,
   endYear: number
 ): Promise<DailyPrecip[]> {
-  const results: DailyPrecip[] = [];
+  const params = new URLSearchParams({
+    dataset: "daily-summaries",
+    stations: stationId,
+    dataTypes: "PRCP",
+    startDate: `${startYear}-01-01`,
+    endDate: `${endYear}-12-31`,
+    units: "standard",
+    format: "json",
+  });
 
-  for (let year = startYear; year <= endYear; year++) {
-    const startDate = `${year}-01-01`;
-    const endDate = `${year}-12-31`;
-    let offset = 1;
-
-    while (true) {
-      const url =
-        `${CDO_BASE}/data?datasetid=GHCND&datatypeid=PRCP&units=metric` +
-        `&stationid=${encodeURIComponent(stationId)}` +
-        `&startdate=${startDate}&enddate=${endDate}` +
-        `&limit=1000&offset=${offset}`;
-
-      const res = await fetch(url, { headers: { token } });
-
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(
-          `NOAA precipitation request failed (${res.status}): ${text}`
-        );
-      }
-
-      const data = (await res.json()) as {
-        results?: CdoDataPoint[];
-        metadata?: { resultset?: { count: number; limit: number; offset: number } };
-      };
-      const points = data.results ?? [];
-
-      for (const p of points) {
-        // value is in tenths of millimeters; convert to inches
-        results.push({
-          date: p.date.slice(0, 10),
-          precipIn: p.value / 254,
-        });
-      }
-
-      const meta = data.metadata?.resultset;
-      if (!meta || offset + points.length > meta.count || points.length === 0) {
-        break;
-      }
-      offset += points.length;
-      await sleep(220);
-    }
-
-    await sleep(220);
+  const res = await fetchNoaa(`${DATA_URL}?${params.toString()}`, 45_000, {
+    headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`NOAA precipitation request failed (${res.status}): ${body.slice(0, 200)}`);
   }
 
+  const text = await res.text();
+  const rows = (text.trim() ? JSON.parse(text) : []) as { DATE?: string; PRCP?: string }[];
+  const results: DailyPrecip[] = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const value = parseFloat(row.PRCP ?? "");
+    if (!row.DATE || Number.isNaN(value)) continue;
+    results.push({ date: row.DATE.slice(0, 10), precipIn: value });
+  }
   return results;
 }
 
@@ -137,7 +161,7 @@ export async function fetchAtlas14_24hr2yr(
 ): Promise<Atlas14Result> {
   const url = `https://hdsc.nws.noaa.gov/cgi-bin/hdsc/new/fe_text_mean.csv?lat=${lat}&lon=${lon}&data=depth&units=english&series=pds`;
 
-  const res = await fetch(url);
+  const res = await fetchNoaa(url, 30_000, { headers: { "User-Agent": USER_AGENT } });
   if (!res.ok) {
     throw new Error(`NOAA Atlas 14 request failed (${res.status})`);
   }

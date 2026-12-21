@@ -7,13 +7,12 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const stationId = searchParams.get("stationId") ?? "";
   const stationName = searchParams.get("stationName") ?? stationId;
-  const token = searchParams.get("token") || process.env.NOAA_CDO_TOKEN || "";
   const startYear = parseInt(searchParams.get("startYear") ?? "", 10);
   const endYear = parseInt(searchParams.get("endYear") ?? "", 10);
 
-  if (!stationId || !token) {
+  if (!stationId) {
     return NextResponse.json(
-      { error: "stationId and a NOAA CDO API token are required" },
+      { error: "stationId is required" },
       { status: 400 }
     );
   }
@@ -31,14 +30,20 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const daily = await fetchDailyPrecip(stationId, token, startYear, endYear);
+    const daily = await fetchDailyPrecip(stationId, startYear, endYear);
+    if (daily.length === 0) {
+      return NextResponse.json(
+        { error: "NOAA has no precipitation records for this station in the selected years" },
+        { status: 404 }
+      );
+    }
     const rainyDepths = daily.filter((d) => d.precipIn > 0).map((d) => d.precipIn);
 
     const summary: RainfallSummary = {
       stationId,
       stationName,
-      startDate: `${startYear}-01-01`,
-      endDate: `${endYear}-12-31`,
+      startDate: daily[0].date,
+      endDate: daily[daily.length - 1].date,
       totalDays: daily.length,
       rainyDays: rainyDepths.length,
       totalPrecipIn: rainyDepths.reduce((a, b) => a + b, 0),
