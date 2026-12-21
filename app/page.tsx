@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import dynamic from "next/dynamic";
 import {
   LatLng,
@@ -20,8 +20,6 @@ const MapPicker = dynamic(() => import("@/components/MapPicker"), {
   ),
 });
 
-const TOKEN_STORAGE_KEY = "noaa_cdo_token";
-const EMAIL_STORAGE_KEY = "noaa_cdo_email";
 const DEFAULT_POSITION: LatLng = { lat: 38.8951, lon: -77.0364 }; // Washington, DC
 
 const currentYear = new Date().getFullYear();
@@ -32,16 +30,6 @@ export default function Home() {
   const [position, setPositionState] = useState<LatLng>(DEFAULT_POSITION);
   const [latInput, setLatInput] = useState(String(DEFAULT_POSITION.lat));
   const [lonInput, setLonInput] = useState(String(DEFAULT_POSITION.lon));
-  const [token, setToken] = useState("");
-  const [email, setEmail] = useState("");
-  const [tokenRequestLoading, setTokenRequestLoading] = useState(false);
-  const [tokenRequestMessage, setTokenRequestMessage] = useState<string | null>(null);
-  const [tokenRequestError, setTokenRequestError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setToken(window.localStorage.getItem(TOKEN_STORAGE_KEY) ?? "");
-    setEmail(window.localStorage.getItem(EMAIL_STORAGE_KEY) ?? "");
-  }, []);
   const [startYear, setStartYear] = useState(DEFAULT_START_YEAR);
   const [endYear, setEndYear] = useState(DEFAULT_END_YEAR);
 
@@ -68,36 +56,6 @@ export default function Home() {
     setPositionState(next);
     setLatInput(next.lat.toFixed(5));
     setLonInput(next.lon.toFixed(5));
-  }
-
-  function handleTokenChange(value: string) {
-    setToken(value);
-    window.localStorage.setItem(TOKEN_STORAGE_KEY, value);
-  }
-
-  function handleEmailChange(value: string) {
-    setEmail(value);
-    window.localStorage.setItem(EMAIL_STORAGE_KEY, value);
-  }
-
-  async function requestToken() {
-    setTokenRequestError(null);
-    setTokenRequestMessage(null);
-    setTokenRequestLoading(true);
-    try {
-      const res = await fetch("/api/noaa-token-request", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Failed to request token");
-      setTokenRequestMessage(data.message);
-    } catch (err) {
-      setTokenRequestError(err instanceof Error ? err.message : "Unknown error");
-    } finally {
-      setTokenRequestLoading(false);
-    }
   }
 
   function applyManualCoordinates() {
@@ -144,7 +102,8 @@ export default function Home() {
       const params = new URLSearchParams({
         lat: String(position.lat),
         lon: String(position.lon),
-        token,
+        startYear: String(startYear),
+        endYear: String(endYear),
       });
       const res = await fetch(`/api/stations?${params.toString()}`);
       const data = await res.json();
@@ -175,7 +134,6 @@ export default function Home() {
       const params = new URLSearchParams({
         stationId: station.id,
         stationName: station.name,
-        token,
         startYear: String(startYear),
         endYear: String(endYear),
       });
@@ -320,59 +278,12 @@ export default function Home() {
 
           <div className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
             <h2 className="mb-3 text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-              NOAA Settings
+              Rainfall Data
             </h2>
-            <label className="flex flex-col text-xs text-zinc-600 dark:text-zinc-400">
-              NOAA CDO API Token (optional)
-              <input
-                className="mt-1 rounded border border-zinc-300 px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-                value={token}
-                onChange={(e) => handleTokenChange(e.target.value)}
-                placeholder="Uses a shared server token if left blank"
-              />
-            </label>
-            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              This tool ships with a server-side NOAA token, so most users can
-              leave this blank. If you hit rate limits, enter your own free
-              token for dedicated quota.
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Daily rainfall comes from NOAA NCEI GHCN-Daily records. No NOAA
+              account or token is needed.
             </p>
-            <label className="mt-3 flex flex-col text-xs text-zinc-600 dark:text-zinc-400">
-              Email (for requesting your own token)
-              <div className="mt-1 flex gap-2">
-                <input
-                  type="email"
-                  className="flex-1 rounded border border-zinc-300 px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-                  value={email}
-                  onChange={(e) => handleEmailChange(e.target.value)}
-                  placeholder="you@example.com"
-                />
-                <button
-                  onClick={requestToken}
-                  disabled={tokenRequestLoading || !email.trim()}
-                  className="rounded bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
-                >
-                  {tokenRequestLoading ? "Requesting..." : "Request token"}
-                </button>
-              </div>
-            </label>
-            {tokenRequestMessage && (
-              <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400">
-                {tokenRequestMessage}
-              </p>
-            )}
-            {tokenRequestError && (
-              <p className="mt-1 text-xs text-red-600 dark:text-red-400">
-                {tokenRequestError}
-              </p>
-            )}
-            <a
-              href="https://www.ncdc.noaa.gov/cdo-web/token"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-1 inline-block text-xs text-blue-600 hover:underline dark:text-blue-400"
-            >
-              Or request a token on NOAA's website
-            </a>
 
             <div className="mt-3 flex gap-2">
               <label className="flex flex-1 flex-col text-xs text-zinc-600 dark:text-zinc-400">
@@ -419,8 +330,11 @@ export default function Home() {
               >
                 {stations.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} ({s.distanceMiles.toFixed(1)} mi, coverage{" "}
-                    {(s.datacoverage * 100).toFixed(0)}%, {s.mindate} to {s.maxdate})
+                    {`${s.name} (${s.distanceMiles.toFixed(1)} mi, ${s.overlapYears} yrs in period${
+                      s.datacoverage !== null
+                        ? `, coverage ${(s.datacoverage * 100).toFixed(0)}%`
+                        : ""
+                    }, record ${s.mindate.slice(0, 4)}–${s.maxdate.slice(0, 4)})`}
                   </option>
                 ))}
               </select>

@@ -9,11 +9,11 @@ analysis, and download everything as a CSV.
 
 - **Web map location picker** — Leaflet + OpenStreetMap; click the map or
   search to set the project location.
-- **NOAA station lookup** — finds nearby NCEI GHCN-Daily weather stations
-  with long precipitation records.
+- **NOAA station lookup** — finds nearby NCEI GHCN-Daily weather stations,
+  listing first those with at least 10 years of precipitation record in the
+  selected years.
 - **Historical rainfall analysis** — fetches daily precipitation for the
-  selected station and computes the LEED metrics (95th/98th percentile
-  rainfall depth, number of qualifying storm events).
+  selected station and computes the 95th percentile daily rainfall depth.
 - **NOAA Atlas 14** — retrieves design-storm depths (e.g., 2-yr/24-hr) from
   the Precipitation Frequency Data Server for the project coordinates.
 - **CSV export** — downloads the daily record plus the analysis summary,
@@ -47,8 +47,22 @@ npm run dev
 ```
 
 Open http://localhost:3000, click your project location on the map, pick a
-station, run the analysis, and download the CSV. No API keys or environment
-variables are required — the NOAA endpoints are public.
+station, run the analysis, and download the CSV. No API keys, NOAA tokens or
+environment variables are required. Requires Node.js 22.19 or later.
+
+## Data sources
+
+All are public and need no token:
+
+- **Stations** — NCEI Access Search Service
+  (`https://www.ncei.noaa.gov/access/services/search/v1/data`, dataset
+  `daily-summaries`)
+- **Daily rainfall** — NCEI Access Data Service
+  (`https://www.ncei.noaa.gov/access/services/data/v1`, GHCN-Daily `PRCP`)
+- **Design storm** — NOAA Atlas 14 Precipitation Frequency Data Server
+  (`hdsc.nws.noaa.gov`). That server omits its intermediate certificate, so
+  `lib/noaa-ca.ts` adds it to Node's trust store at startup
+  (`instrumentation.ts`).
 
 ## Deploy (Firebase App Hosting)
 
