@@ -76,3 +76,7 @@ The app uses server-side API routes, so it runs on **Firebase App Hosting**
    rollouts.
 
 Firebase detects Next.js automatically; every push to `master` redeploys.
+
+## License
+
+[MIT](LICENSE)
